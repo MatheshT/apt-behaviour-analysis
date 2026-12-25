@@ -35,9 +35,15 @@ A real-data Cyber Threat Intelligence (CTI) project to detect hidden, long-time 
 ## Current Status
 - [x] Topic finalized & **Review Presentation** ready: [`Team8_APT_Behaviour_Analysis_Zeroth_Review.pptx`](./Team8_APT_Behaviour_Analysis_Zeroth_Review.pptx)
 - [x] **IEEE Two-Column Reference Paper Compendium** (47 pages, even-page starts): [`Team8_APT_Behaviour_Analysis_IEEE_TwoCol_50p.pdf`](./Team8_APT_Behaviour_Analysis_IEEE_TwoCol_50p.pdf)
-- [ ] Live CTI feed ingestion & SQLite database
-- [ ] Detection, correlation, ML anomaly & MITRE attribution engine
-- [ ] Streamlit interactive dashboard & tests
+- [x] Live CTI feed ingestion & SQLite database (`src/feeds.py`, `src/db.py`)
+- [x] Detection, correlation, ML anomaly & MITRE attribution engine (`src/engine.py`, `src/telemetry.py`)
+- [x] Streamlit interactive dashboard & tests (`app.py`, `tests/test_engine.py`)
+
+## Quick Start
+```bash
+pip install -r requirements.txt
+streamlit run app.py
+```
 
 ## References
 1. S. Della Penna, R. Natella, V. Orbinato, L. Parracino, and L. Pianese, "CTI-HAL: A Human-Annotated Dataset for Cyber Threat Intelligence Analysis," in *Proc. IEEE EuroS&PW*, 2025, doi: 10.1109/EuroSPW67616.2025.00014.

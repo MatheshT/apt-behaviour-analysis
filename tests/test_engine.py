@@ -1,0 +1,125 @@
+"""Unit tests for SQLite CTI store, telemetry parsing, and APT behavioural engine."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+
+import pandas as pd
+
+from src.db import init_schema, load_ioc_lookup, upsert_iocs, upsert_mitre_data
+from src.engine import analyze_telemetry, export_stix21_bundle
+from src.telemetry import parse_uploaded_bytes
+
+
+def _make_memory_db() -> sqlite3.Connection:
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    init_schema(conn)
+    return conn
+
+
+def test_ioc_cidr_and_ttp_correlation():
+    conn = _make_memory_db()
+    upsert_iocs(
+        conn,
+        [
+            ("198.51.100.42", "ip", "Feodo Tracker", 95, "C2", "2026-12-25T00:00:00Z"),
+            ("203.0.113.0/24", "cidr", "Spamhaus DROP", 90, "drop", "2026-12-25T00:00:00Z"),
+            ("evil-phish.example", "domain", "OpenPhish", 85, "phishing", "2026-12-25T00:00:00Z"),
+        ],
+    )
+    upsert_mitre_data(
+        conn,
+        [("T1059.001", "PowerShell", "Execution", "PowerShell execution")],
+        [("G0016", "APT29", "Cozy Bear", json.dumps(["T1059.001", "T1003.001", "T1021.006"]), "APT29 group")],
+    )
+
+    ioc_lookup = load_ioc_lookup(conn)
+    groups = [
+        {
+            "group_id": "G0016",
+            "name": "APT29",
+            "aliases": "Cozy Bear",
+            "techniques": ["T1059.001", "T1003.001", "T1021.006"],
+            "description": "APT29",
+        }
+    ]
+
+    df = pd.DataFrame(
+        [
+            {
+                "timestamp": "2026-12-25T10:00:00Z",
+                "host": "WS-01",
+                "user": "alice",
+                "process": "powershell.exe",
+                "command_line": "powershell.exe -enc SQBFAFgA -w hidden",
+                "src_ip": "10.0.0.5",
+                "dst_ip": "198.51.100.42",
+                "dst_port": "443",
+                "domain": "",
+                "event_id": "1",
+                "source": "test",
+            },
+            {
+                "timestamp": "2026-12-25T10:05:00Z",
+                "host": "WS-01",
+                "user": "alice",
+                "process": "procdump.exe",
+                "command_line": "procdump.exe -ma lsass.exe lsass.dmp",
+                "src_ip": "10.0.0.5",
+                "dst_ip": "203.0.113.77",
+                "dst_port": "8443",
+                "domain": "evil-phish.example",
+                "event_id": "10",
+                "source": "test",
+            },
+            {
+                "timestamp": "2026-12-25T10:10:00Z",
+                "host": "WS-02",
+                "user": "bob",
+                "process": "notepad.exe",
+                "command_line": "notepad.exe notes.txt",
+                "src_ip": "10.0.0.6",
+                "dst_ip": "",
+                "dst_port": "",
+                "domain": "",
+                "event_id": "1",
+                "source": "test",
+            },
+        ]
+    )
+
+    res = analyze_telemetry(df, ioc_lookup, groups)
+    assert len(res["ioc_hits"]) == 3  # exact IP + CIDR IP + domain
+    assert "T1059.001" in res["techniques_observed"]
+    assert "T1003.001" in res["techniques_observed"]
+    assert res["graph"].number_of_nodes() >= 4
+    assert not res["group_matches"].empty
+    assert res["group_matches"].iloc[0]["group_name"] == "APT29"
+    assert res["apt_score"] >= 50.0
+
+    stix_str = export_stix21_bundle(res, "unit-test")
+    bundle = json.loads(stix_str)
+    assert bundle["type"] == "bundle"
+    types = {o["type"] for o in bundle["objects"]}
+    assert {"attack-pattern", "indicator", "report"}.issubset(types)
+
+
+def test_parse_jsonl_and_zeek_logs():
+    jsonl = (
+        '{"@timestamp":"2026-12-25T00:00:00Z","Hostname":"DC01","Image":"cmd.exe","CommandLine":"whoami"}\n'
+        '{"@timestamp":"2026-12-25T00:01:00Z","Hostname":"DC01","Image":"wmic.exe","CommandLine":"wmic process call create"}\n'
+    ).encode("utf-8")
+    df = parse_uploaded_bytes("sysmon.jsonl", jsonl)
+    assert len(df) == 2
+    assert df.iloc[0]["host"] == "DC01"
+
+    zeek = (
+        "#separator \\x09\n"
+        "#fields\tts\tid.orig_h\tid.resp_h\tid.resp_p\n"
+        "1700000000.0\t10.0.0.5\t198.51.100.42\t443\n"
+    ).encode("utf-8")
+    zdf = parse_uploaded_bytes("conn.log", zeek)
+    assert len(zdf) == 1
+    assert zdf.iloc[0]["dst_ip"] == "198.51.100.42"
