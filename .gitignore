@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Local secrets & environment
+.env
+.streamlit/secrets.toml
+
+# Large downloaded datasets & local databases
+data/
+*.db
+*.sqlite
+*.sqlite3
+*.zip
+*.pcap
+*.pcapng
+*.evtx
+
+# OS / Office temp files
+.DS_Store
+Thumbs.db
+~$*
