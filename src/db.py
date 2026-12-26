@@ -83,6 +83,32 @@ def init_schema(conn: sqlite3.Connection) -> None:
             top_group TEXT DEFAULT '',
             tactics_csv TEXT DEFAULT ''
         );
+
+        CREATE TABLE IF NOT EXISTS devices (
+            device_id TEXT PRIMARY KEY,
+            hostname TEXT NOT NULL,
+            os_info TEXT DEFAULT '',
+            lan_ip TEXT DEFAULT '',
+            last_seen TEXT NOT NULL,
+            total_events INTEGER DEFAULT 0
+        );
+
+        CREATE TABLE IF NOT EXISTS device_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            device_id TEXT NOT NULL,
+            timestamp TEXT NOT NULL,
+            host TEXT NOT NULL,
+            user TEXT DEFAULT '',
+            process TEXT DEFAULT '',
+            command_line TEXT DEFAULT '',
+            src_ip TEXT DEFAULT '',
+            dst_ip TEXT DEFAULT '',
+            dst_port TEXT DEFAULT '',
+            domain TEXT DEFAULT '',
+            event_id TEXT DEFAULT '',
+            source TEXT DEFAULT ''
+        );
+        CREATE INDEX IF NOT EXISTS idx_dev_events_device ON device_events(device_id);
         """
     )
     conn.commit()
@@ -265,3 +291,74 @@ def log_analysis_run(
 def get_analysis_history(conn: sqlite3.Connection, limit: int = 50) -> list[dict[str, Any]]:
     """Return recent analysis runs ordered newest-first."""
     return [dict(r) for r in conn.execute("SELECT * FROM analysis_runs ORDER BY id DESC LIMIT ?", (limit,))]
+
+
+def ingest_device_batch(
+    conn: sqlite3.Connection,
+    device_id: str,
+    hostname: str,
+    os_info: str,
+    lan_ip: str,
+    last_seen: str,
+    events: list[dict[str, Any]],
+) -> int:
+    """Register/update an endpoint device and store its real telemetry events."""
+    existing = conn.execute("SELECT total_events FROM devices WHERE device_id = ?", (device_id,)).fetchone()
+    prev_total = int(existing["total_events"]) if existing else 0
+    conn.execute(
+        """
+        INSERT OR REPLACE INTO devices (device_id, hostname, os_info, lan_ip, last_seen, total_events)
+        VALUES (?, ?, ?, ?, ?, ?)
+        """,
+        (device_id, hostname, os_info, lan_ip, last_seen, prev_total + len(events)),
+    )
+    if events:
+        rows = [
+            (
+                device_id,
+                str(e.get("timestamp", last_seen)),
+                str(e.get("host", hostname)),
+                str(e.get("user", "")),
+                str(e.get("process", "")),
+                str(e.get("command_line", "")),
+                str(e.get("src_ip", "")),
+                str(e.get("dst_ip", "")),
+                str(e.get("dst_port", "")),
+                str(e.get("domain", "")),
+                str(e.get("event_id", "")),
+                str(e.get("source", f"agent:{hostname}")),
+            )
+            for e in events
+        ]
+        conn.executemany(
+            """
+            INSERT INTO device_events
+            (device_id, timestamp, host, user, process, command_line, src_ip, dst_ip, dst_port, domain, event_id, source)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            rows,
+        )
+    conn.commit()
+    return len(events)
+
+
+def list_devices(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    """Return all connected endpoint devices."""
+    return [dict(r) for r in conn.execute("SELECT * FROM devices ORDER BY last_seen DESC")]
+
+
+def load_device_events(conn: sqlite3.Connection, device_id: str | None = None, limit: int = 5000) -> list[dict[str, Any]]:
+    """Load real telemetry events from connected devices (all or one specific device)."""
+    if device_id:
+        rows = conn.execute(
+            "SELECT timestamp, host, user, process, command_line, src_ip, dst_ip, dst_port, domain, event_id, source "
+            "FROM device_events WHERE device_id = ? ORDER BY id DESC LIMIT ?",
+            (device_id, limit),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT timestamp, host, user, process, command_line, src_ip, dst_ip, dst_port, domain, event_id, source "
+            "FROM device_events ORDER BY id DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+    return [dict(r) for r in rows]

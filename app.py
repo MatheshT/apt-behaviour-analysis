@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import socket
 
 import networkx as nx
 import pandas as pd
@@ -15,6 +16,8 @@ from src.db import (
     get_connection,
     get_db_counts,
     get_sync_summary,
+    list_devices,
+    load_device_events,
     load_ioc_lookup,
     load_mitre_groups,
     log_analysis_run,
@@ -298,13 +301,14 @@ def _render_analysis_results(analysis: dict, source_label: str) -> None:
         )
 
 
-tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([
+tab1, tab2, tab3, tab4, tab5, tab6, tab7 = st.tabs([
     "1️⃣ Live OSINT Feeds",
     "2️⃣ APT29 / Log Analyzer",
     "3️⃣ Live PC Scan",
     "4️⃣ Optional API Lookup",
     "5️⃣ MITRE & KEV Explorer",
     "6️⃣ SOC History",
+    "7️⃣ Multi-Device Fleet",
 ])
 
 with tab1:
@@ -435,3 +439,44 @@ with tab6:
         st.dataframe(pd.DataFrame(hist), use_container_width=True)
     else:
         st.info("No analysis runs recorded yet. Run an OTRF APT29 analysis, upload logs, or run a Live PC Scan.")
+
+
+def _detect_lan_ip() -> str:
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("8.8.8.8", 80))
+        ip = s.getsockname()[0]
+        s.close()
+        return ip
+    except OSError:
+        return "127.0.0.1"
+
+
+with tab7:
+    st.subheader("🌐 Connected Multi-Device Fleet (LAN / Team Lab)")
+    lan_ip = _detect_lan_ip()
+    st.info(
+        f"**Connect any teammate's Windows/Linux/macOS device** to this central dashboard:\n\n"
+        f"1. Start the collector on this host: `python agent_server.py` (listens on `0.0.0.0:8503`)\n"
+        f"2. Run on any other device: `python agent_client.py --server http://{lan_ip}:8503`"
+    )
+
+    devices = list_devices(conn)
+    if devices:
+        st.metric("Connected Devices", len(devices))
+        st.dataframe(pd.DataFrame(devices), use_container_width=True)
+
+        dev_options = ["ALL CONNECTED DEVICES"] + [f"{d['hostname']} ({d['device_id']})" for d in devices]
+        selected_dev = st.selectbox("Select scope to correlate:", dev_options)
+        if st.button("🚀 Correlate Multi-Device Telemetry", type="primary"):
+            target_id = None if selected_dev == "ALL CONNECTED DEVICES" else selected_dev.split("(")[-1].rstrip(")")
+            rows = load_device_events(conn, device_id=target_id, limit=8000)
+            if rows:
+                fleet_df = pd.DataFrame(rows)
+                fleet_analysis = analyze_telemetry(fleet_df, load_ioc_lookup(conn), load_mitre_groups(conn))
+                label = "All-Connected-Devices" if target_id is None else selected_dev.split(" (")[0]
+                _render_analysis_results(fleet_analysis, label)
+            else:
+                st.warning("No telemetry events stored for this selection yet.")
+    else:
+        st.warning("No remote devices connected yet. Run `python agent_client.py --once` to connect this PC or a teammate's PC.")

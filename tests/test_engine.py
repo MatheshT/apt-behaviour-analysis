@@ -7,7 +7,17 @@ import sqlite3
 
 import pandas as pd
 
-from src.db import get_analysis_history, init_schema, load_ioc_lookup, log_analysis_run, upsert_iocs, upsert_mitre_data
+from src.db import (
+    get_analysis_history,
+    ingest_device_batch,
+    init_schema,
+    list_devices,
+    load_device_events,
+    load_ioc_lookup,
+    log_analysis_run,
+    upsert_iocs,
+    upsert_mitre_data,
+)
 from src.engine import (
     analyze_telemetry,
     export_attack_navigator_layer,
@@ -176,3 +186,28 @@ def test_severity_history_and_html_report():
     hunt = search_local_cti("198.51.100.42", {"ips": {"198.51.100.42": ["Feodo Tracker"]}, "domains": {}, "urls": {}, "cidrs": []})
     assert hunt["matched"] is True
     assert hunt["hits"][0]["source"] == "Feodo Tracker"
+
+
+def test_multi_device_ingestion_and_correlation():
+    conn = _make_memory_db()
+    upsert_iocs(conn, [("198.51.100.99", "ip", "Feodo Tracker", 95, "C2", "2026-12-26T00:00:00Z")])
+
+    ingest_device_batch(
+        conn, "dev-a", "LAPTOP-A", "Windows 11", "10.0.0.11", "2026-12-26T10:00:00Z",
+        [{"timestamp": "2026-12-26T10:00:00Z", "host": "LAPTOP-A", "user": "alice", "process": "powershell.exe", "command_line": "powershell -enc AAA -w hidden", "dst_ip": "198.51.100.99"}],
+    )
+    ingest_device_batch(
+        conn, "dev-b", "LAPTOP-B", "Windows 11", "10.0.0.12", "2026-12-26T10:01:00Z",
+        [{"timestamp": "2026-12-26T10:01:00Z", "host": "LAPTOP-B", "user": "bob", "process": "mstsc.exe", "command_line": "mstsc /v:10.0.0.11", "dst_ip": "198.51.100.99"}],
+    )
+
+    devs = list_devices(conn)
+    assert len(devs) == 2
+    events = load_device_events(conn)
+    assert len(events) == 2
+
+    res = analyze_telemetry(pd.DataFrame(events), load_ioc_lookup(conn), [])
+    assert len(res["ioc_hits"]) == 2
+    assert not res["clusters"].empty
+    # Both laptops hit the same C2 IP 198.51.100.99 -> correlated into 1 shared incident cluster!
+    assert len(res["clusters"]) == 1
