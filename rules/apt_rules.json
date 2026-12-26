@@ -1,0 +1,162 @@
+[
+  {
+    "rule_id": "APT-001",
+    "title": "Encoded or Hidden PowerShell Execution",
+    "tech_id": "T1059.001",
+    "name": "PowerShell",
+    "tactic": "Execution",
+    "stage": 2,
+    "severity": "HIGH",
+    "pattern": "(powershell|pwsh).*(-enc|-encodedcommand|-w\\s+hidden|iex|invoke-expression|downloadstring|bypass)"
+  },
+  {
+    "rule_id": "APT-002",
+    "title": "Living-off-the-Land Command Shell Discovery",
+    "tech_id": "T1059.003",
+    "name": "Windows Command Shell",
+    "tactic": "Execution",
+    "stage": 2,
+    "severity": "MEDIUM",
+    "pattern": "(cmd\\.exe\\s+/c|cmd\\s+/c|whoami|ipconfig|net\\s+user|nltest)"
+  },
+  {
+    "rule_id": "APT-003",
+    "title": "WMI Process Execution",
+    "tech_id": "T1047",
+    "name": "Windows Management Instrumentation",
+    "tactic": "Execution",
+    "stage": 2,
+    "severity": "HIGH",
+    "pattern": "(wmic\\s+|winmgmt|wmiprvse)"
+  },
+  {
+    "rule_id": "APT-004",
+    "title": "Scheduled Task Persistence",
+    "tech_id": "T1053.005",
+    "name": "Scheduled Task",
+    "tactic": "Persistence",
+    "stage": 3,
+    "severity": "HIGH",
+    "pattern": "(schtasks\\s+/create|register-scheduledtask)"
+  },
+  {
+    "rule_id": "APT-005",
+    "title": "Registry Run Key Persistence",
+    "tech_id": "T1547.001",
+    "name": "Registry Run Keys / Startup Folder",
+    "tactic": "Persistence",
+    "stage": 3,
+    "severity": "HIGH",
+    "pattern": "(currentversion\\\\run|reg\\s+add\\s+.*\\\\run)"
+  },
+  {
+    "rule_id": "APT-006",
+    "title": "Process Memory Injection Indicators",
+    "tech_id": "T1055",
+    "name": "Process Injection",
+    "tactic": "Defense Evasion",
+    "stage": 3,
+    "severity": "CRITICAL",
+    "pattern": "(virtualalloc|createremotethread|writeprocessmemory|reflective|inject)"
+  },
+  {
+    "rule_id": "APT-007",
+    "title": "Security Tool / Defender Tampering",
+    "tech_id": "T1562.001",
+    "name": "Disable or Modify Tools",
+    "tactic": "Defense Evasion",
+    "stage": 3,
+    "severity": "CRITICAL",
+    "pattern": "(set-mppreference.*disablerealtimemonitoring|sc\\s+stop\\s+windefend|amsiutils)"
+  },
+  {
+    "rule_id": "APT-008",
+    "title": "Windows Event Log Clearing",
+    "tech_id": "T1070.001",
+    "name": "Clear Windows Event Logs",
+    "tactic": "Defense Evasion",
+    "stage": 4,
+    "severity": "CRITICAL",
+    "pattern": "(wevtutil\\s+cl|clear-eventlog)"
+  },
+  {
+    "rule_id": "APT-009",
+    "title": "LSASS Credential Dumping",
+    "tech_id": "T1003.001",
+    "name": "LSASS Memory",
+    "tactic": "Credential Access",
+    "stage": 4,
+    "severity": "CRITICAL",
+    "pattern": "(mimikatz|sekurlsa|lsass\\.exe|procdump.*lsass|comsvcs\\.dll.*minidump)"
+  },
+  {
+    "rule_id": "APT-010",
+    "title": "Domain & Account Enumeration",
+    "tech_id": "T1087",
+    "name": "Account Discovery",
+    "tactic": "Discovery",
+    "stage": 4,
+    "severity": "MEDIUM",
+    "pattern": "(net\\s+group|get-aduser|get-netuser|dsquery|adfind)"
+  },
+  {
+    "rule_id": "APT-011",
+    "title": "Remote System & Network Discovery",
+    "tech_id": "T1018",
+    "name": "Remote System Discovery",
+    "tactic": "Discovery",
+    "stage": 4,
+    "severity": "MEDIUM",
+    "pattern": "(net\\s+view|arp\\s+-a|nltest\\s+/dclist|ping\\s+-n\\s+1)"
+  },
+  {
+    "rule_id": "APT-012",
+    "title": "RDP Lateral Movement",
+    "tech_id": "T1021.001",
+    "name": "Remote Desktop Protocol",
+    "tactic": "Lateral Movement",
+    "stage": 5,
+    "severity": "HIGH",
+    "pattern": "(mstsc|rdp|port\\s*3389)"
+  },
+  {
+    "rule_id": "APT-013",
+    "title": "WinRM Remote PowerShell Lateral Movement",
+    "tech_id": "T1021.006",
+    "name": "Windows Remote Management",
+    "tactic": "Lateral Movement",
+    "stage": 5,
+    "severity": "HIGH",
+    "pattern": "(winrm|invoke-command|enter-pssession|wsmprovhost)"
+  },
+  {
+    "rule_id": "APT-014",
+    "title": "LOLBin Certutil / Bitsadmin Ingress",
+    "tech_id": "T1105",
+    "name": "Ingress Tool Transfer",
+    "tactic": "Command and Control",
+    "stage": 5,
+    "severity": "HIGH",
+    "pattern": "(certutil.*-urlcache|bitsadmin\\s+/transfer|mshta\\s+http|rundll32.*javascript)"
+  },
+  {
+    "rule_id": "APT-015",
+    "title": "HTTP/S C2 Beaconing Pattern",
+    "tech_id": "T1071.001",
+    "name": "Web Protocols (C2)",
+    "tactic": "Command and Control",
+    "stage": 6,
+    "severity": "HIGH",
+    "pattern": "(beacon|c2|http://\\d+\\.\\d+\\.\\d+\\.\\d+|invoke-webrequest|curl\\s+http)"
+  },
+  {
+    "rule_id": "APT-016",
+    "title": "Archive & Data Exfiltration Staging",
+    "tech_id": "T1041",
+    "name": "Exfiltration Over C2 Channel",
+    "tactic": "Exfiltration",
+    "stage": 6,
+    "severity": "CRITICAL",
+    "pattern": "(compress-archive|7z\\.exe\\s+a|makecab|upload|exfil)"
+  }
+]

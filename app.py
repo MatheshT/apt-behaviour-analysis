@@ -11,6 +11,7 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
+from src.alerts import send_webhook_alert
 from src.db import (
     get_analysis_history,
     get_connection,
@@ -30,6 +31,7 @@ from src.engine import (
     search_local_cti,
 )
 from src.feeds import FREE_FEEDS, lookup_optional_apis, sync_all_feeds, sync_single_feed
+from src.rules import load_detection_rules, save_custom_rule
 from src.telemetry import load_otrf_apt29_day1, parse_uploaded_bytes, scan_live_pc_readonly
 
 st.set_page_config(
@@ -90,7 +92,9 @@ with st.sidebar:
     st.metric("CISA KEV CVEs", f"{counts['kevs']:,}")
     st.metric("Synced Feeds (HTTP 200)", f"{counts['feeds_synced']} / {len(FREE_FEEDS)}")
     st.metric("Logged Analysis Runs", f"{counts['analysis_runs']:,}")
+    st.metric("Active Detection Rules", f"{len(load_detection_rules())}")
     st.divider()
+    webhook_url = st.text_input("Optional SOC Webhook URL", placeholder="https://hooks.slack.com/... or Discord", type="password")
     st.caption(
         "Team 8 — B.E. CSE (Cyber Security) • Sri Shakthi Institute of Engineering & Technology"
     )
@@ -227,22 +231,41 @@ def _render_analysis_results(analysis: dict, source_label: str) -> None:
             st.info("No MITRE ATT&CK behavioural rules triggered.")
 
     if not analysis["ttp_hits"].empty:
-        st.subheader("Attack Timeline (TTP Detections Over Time)")
-        tl = analysis["ttp_hits"].copy()
-        tl["ts_parsed"] = pd.to_datetime(tl["timestamp"], errors="coerce")
-        tl = tl.dropna(subset=["ts_parsed"])
-        if not tl.empty:
-            fig_tl = px.scatter(
-                tl,
-                x="ts_parsed",
-                y="tactic",
-                color="tech_id",
-                hover_data=["host", "user", "technique"],
+        hm_col, tl_col = st.columns([1.0, 1.2])
+        with hm_col:
+            st.subheader("MITRE ATT&CK Tactic & Technique Heatmap")
+            hm_df = analysis["ttp_hits"].groupby(["tactic", "tech_id", "severity"]).size().reset_index(name="hits")
+            fig_hm = px.treemap(
+                hm_df,
+                path=["tactic", "tech_id"],
+                values="hits",
+                color="hits",
+                color_continuous_scale="YlOrRd",
                 template="plotly_dark",
-                height=260,
+                height=290,
             )
-            fig_tl.update_layout(paper_bgcolor="#0B1120", plot_bgcolor="#111827", margin=dict(l=10, r=10, t=10, b=10))
-            st.plotly_chart(fig_tl, use_container_width=True)
+            fig_hm.update_layout(paper_bgcolor="#0B1120", margin=dict(l=5, r=5, t=10, b=5))
+            st.plotly_chart(fig_hm, use_container_width=True)
+
+        with tl_col:
+            st.subheader("Attack Timeline (TTP Detections Over Time)")
+            tl = analysis["ttp_hits"].copy()
+            tl["ts_parsed"] = pd.to_datetime(tl["timestamp"], errors="coerce")
+            tl = tl.dropna(subset=["ts_parsed"])
+            if not tl.empty:
+                fig_tl = px.scatter(
+                    tl,
+                    x="ts_parsed",
+                    y="tactic",
+                    color="tech_id",
+                    hover_data=["host", "user", "technique"],
+                    template="plotly_dark",
+                    height=290,
+                )
+                fig_tl.update_layout(paper_bgcolor="#0B1120", plot_bgcolor="#111827", margin=dict(l=10, r=10, t=10, b=10))
+                st.plotly_chart(fig_tl, use_container_width=True)
+            else:
+                st.info("Timestamps not parseable for timeline scatter.")
 
     st.subheader("APT Group Attribution Ranking (MITRE ATT&CK STIX Overlap)")
     if not analysis["group_matches"].empty:
@@ -271,11 +294,11 @@ def _render_analysis_results(analysis: dict, source_label: str) -> None:
     with t4:
         st.dataframe(analysis["anomalies"], use_container_width=True)
 
-    exp1, exp2, exp3 = st.columns(3)
+    exp1, exp2, exp3, exp4 = st.columns(4)
     with exp1:
         stix_json = export_stix21_bundle(analysis, source_name=source_label)
         st.download_button(
-            "⬇️ Export STIX 2.1 JSON",
+            "⬇️ STIX 2.1 JSON",
             data=stix_json,
             file_name=f"stix21_report_{source_label.replace(' ', '_')}.json",
             mime="application/json",
@@ -284,7 +307,7 @@ def _render_analysis_results(analysis: dict, source_label: str) -> None:
     with exp2:
         nav_json = export_attack_navigator_layer(analysis, source_name=source_label)
         st.download_button(
-            "🗺️ Export ATT&CK Navigator Layer",
+            "🗺️ ATT&CK Navigator",
             data=nav_json,
             file_name=f"attack_navigator_{source_label.replace(' ', '_')}.json",
             mime="application/json",
@@ -293,15 +316,32 @@ def _render_analysis_results(analysis: dict, source_label: str) -> None:
     with exp3:
         html_rep = export_executive_report_html(analysis, source_name=source_label)
         st.download_button(
-            "📄 Executive Report (HTML/PDF)",
+            "📄 Executive Report",
             data=html_rep,
             file_name=f"incident_report_{source_label.replace(' ', '_')}.html",
             mime="text/html",
             use_container_width=True,
         )
+    with exp4:
+        ttp_csv = analysis["ttp_hits"].to_csv(index=False) if not analysis["ttp_hits"].empty else "no_ttp_hits\n"
+        st.download_button(
+            "📊 Forensics CSV",
+            data=ttp_csv,
+            file_name=f"ttp_forensics_{source_label.replace(' ', '_')}.csv",
+            mime="text/csv",
+            use_container_width=True,
+        )
+
+    if webhook_url.strip():
+        if st.button("📣 Send Alert to Configured Webhook"):
+            wres = send_webhook_alert(webhook_url, analysis, source_label)
+            if wres.get("ok"):
+                st.success(f"Webhook alert delivered (HTTP {wres['status_code']}).")
+            else:
+                st.error(f"Webhook delivery failed: {wres.get('error')}")
 
 
-tab1, tab2, tab3, tab4, tab5, tab6, tab7 = st.tabs([
+tab1, tab2, tab3, tab4, tab5, tab6, tab7, tab8 = st.tabs([
     "1️⃣ Live OSINT Feeds",
     "2️⃣ APT29 / Log Analyzer",
     "3️⃣ Live PC Scan",
@@ -309,6 +349,7 @@ tab1, tab2, tab3, tab4, tab5, tab6, tab7 = st.tabs([
     "5️⃣ MITRE & KEV Explorer",
     "6️⃣ SOC History",
     "7️⃣ Multi-Device Fleet",
+    "8️⃣ Rule Studio",
 ])
 
 with tab1:
@@ -480,3 +521,49 @@ with tab7:
                 st.warning("No telemetry events stored for this selection yet.")
     else:
         st.warning("No remote devices connected yet. Run `python agent_client.py --once` to connect this PC or a teammate's PC.")
+
+with tab8:
+    st.subheader("⚙️ Declarative Detection Rule Studio (Sigma-Style MITRE ATT&CK Rules)")
+    rules = load_detection_rules()
+    rules_view = pd.DataFrame([
+        {
+            "Rule ID": r["rule_id"],
+            "Title": r["title"],
+            "ATT&CK ID": r["tech_id"],
+            "Tactic": r["tactic"],
+            "Stage": r["stage"],
+            "Severity": r["severity"],
+            "Regex Pattern": r["pattern_str"],
+        }
+        for r in rules
+    ])
+    st.dataframe(rules_view, use_container_width=True)
+
+    with st.expander("➕ Add Custom MITRE ATT&CK Detection Rule"):
+        c_id = st.text_input("Rule ID", value=f"APT-{len(rules)+1:03d}")
+        c_title = st.text_input("Rule Title", placeholder="e.g. Suspicious Bitsadmin Download")
+        c_tech = st.text_input("MITRE ATT&CK ID", placeholder="e.g. T1197")
+        c_name = st.text_input("Technique Name", placeholder="e.g. BITS Jobs")
+        c_tactic = st.selectbox("Tactic", ["Execution", "Persistence", "Defense Evasion", "Credential Access", "Discovery", "Lateral Movement", "Command and Control", "Exfiltration"])
+        c_stage = st.slider("Kill-Chain Stage", 1, 6, 4)
+        c_sev = st.selectbox("Severity", ["CRITICAL", "HIGH", "MEDIUM", "LOW"])
+        c_pat = st.text_input("Regex Pattern", placeholder="e.g. bitsadmin.*(/create|/addfile)")
+        if st.button("Save Custom Rule"):
+            if all([c_id.strip(), c_title.strip(), c_tech.strip(), c_name.strip(), c_pat.strip()]):
+                try:
+                    save_custom_rule({
+                        "rule_id": c_id.strip(),
+                        "title": c_title.strip(),
+                        "tech_id": c_tech.strip(),
+                        "name": c_name.strip(),
+                        "tactic": c_tactic,
+                        "stage": c_stage,
+                        "severity": c_sev,
+                        "pattern": c_pat.strip(),
+                    })
+                    st.success(f"Saved rule {c_id}! It is now active in the correlation engine.")
+                    st.rerun()
+                except Exception as exc:
+                    st.error(f"Invalid rule: {exc}")
+            else:
+                st.warning("Fill in all fields before saving.")

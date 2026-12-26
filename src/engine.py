@@ -14,6 +14,8 @@ import networkx as nx
 import pandas as pd
 from sklearn.ensemble import IsolationForest
 
+from src.rules import load_detection_rules
+
 # Behavioural TTP rules mapped to MITRE ATT&CK Tactics & Technique IDs
 TTP_RULES: list[dict[str, Any]] = [
     {
@@ -156,6 +158,7 @@ def analyze_telemetry(
     df: pd.DataFrame,
     ioc_lookup: dict[str, Any],
     mitre_groups: list[dict[str, Any]],
+    rules: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Run IOC matching, MITRE TTP tagging, NetworkX attack graph, APT ranking, and IsolationForest."""
     if df.empty:
@@ -174,6 +177,7 @@ def analyze_telemetry(
         }
 
     work = df.copy().fillna("")
+    active_rules = rules if rules is not None else load_detection_rules()
     ioc_rows: list[dict[str, Any]] = []
     ttp_rows: list[dict[str, Any]] = []
 
@@ -207,9 +211,9 @@ def analyze_telemetry(
                 "process": row["process"],
             })
 
-        # 2. Behavioural TTP Matching
+        # 2. Behavioural TTP Matching (declarative Sigma-style rules)
         haystack = f"{row.get('process', '')} {row.get('command_line', '')} {row.get('dst_port', '')}"
-        for rule in TTP_RULES:
+        for rule in active_rules:
             if rule["pattern"].search(haystack):
                 ttp_rows.append({
                     "row_index": idx,
@@ -217,10 +221,12 @@ def analyze_telemetry(
                     "host": row["host"],
                     "user": row["user"] or "unknown",
                     "process": row["process"],
+                    "rule_id": rule.get("rule_id", ""),
                     "tech_id": rule["tech_id"],
                     "technique": rule["name"],
                     "tactic": rule["tactic"],
                     "stage": rule["stage"],
+                    "severity": rule.get("severity", "MEDIUM"),
                     "evidence": str(row.get("command_line", ""))[:180],
                 })
 

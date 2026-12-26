@@ -7,6 +7,7 @@ import sqlite3
 
 import pandas as pd
 
+from src.alerts import build_alert_payload, send_webhook_alert
 from src.db import (
     get_analysis_history,
     ingest_device_batch,
@@ -18,6 +19,7 @@ from src.db import (
     upsert_iocs,
     upsert_mitre_data,
 )
+from src.rules import load_detection_rules
 from src.engine import (
     analyze_telemetry,
     export_attack_navigator_layer,
@@ -211,3 +213,24 @@ def test_multi_device_ingestion_and_correlation():
     assert not res["clusters"].empty
     # Both laptops hit the same C2 IP 198.51.100.99 -> correlated into 1 shared incident cluster!
     assert len(res["clusters"]) == 1
+
+
+def test_rules_pack_and_alert_payload():
+    rules = load_detection_rules()
+    assert len(rules) >= 16
+    assert any(r["rule_id"] == "APT-001" for r in rules)
+
+    payload = build_alert_payload(
+        {
+            "apt_score": 82.0,
+            "severity": "CRITICAL",
+            "tactics_observed": ["Execution"],
+            "techniques_observed": ["T1059.001"],
+            "group_matches": pd.DataFrame(),
+        },
+        source_name="OTRF-APT29",
+    )
+    assert payload["severity"] == "CRITICAL"
+    assert "T1059.001" in payload["text"]
+    bad = send_webhook_alert("not-a-url", {"apt_score": 10}, "test")
+    assert bad["ok"] is False
