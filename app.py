@@ -1,6 +1,8 @@
-"""Streamlit Dashboard for Real-Data Cyber Threat Intelligence & APT Behaviour Analysis."""
+"""SOC-Grade Streamlit Dashboard for Real-Data Cyber Threat Intelligence & APT Behaviour Analysis."""
 
 from __future__ import annotations
+
+from datetime import datetime, timezone
 
 import networkx as nx
 import pandas as pd
@@ -9,49 +11,84 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from src.db import (
+    get_analysis_history,
     get_connection,
     get_db_counts,
     get_sync_summary,
     load_ioc_lookup,
     load_mitre_groups,
+    log_analysis_run,
 )
-from src.engine import analyze_telemetry, export_stix21_bundle
+from src.engine import analyze_telemetry, export_executive_report_html, export_stix21_bundle
 from src.feeds import FREE_FEEDS, lookup_optional_apis, sync_all_feeds, sync_single_feed
 from src.telemetry import load_otrf_apt29_day1, parse_uploaded_bytes, scan_live_pc_readonly
 
 st.set_page_config(
-    page_title="APT Behaviour Analysis | Team 8 CTI",
+    page_title="APT-Sentinel CTI | Team 8",
     page_icon="🛡️",
     layout="wide",
 )
 
-conn = get_connection()
-
-st.title("🛡️ Advanced Persistent Threat (APT) Behaviour Analysis")
-st.caption(
-    "Real-Data Cyber Threat Intelligence Platform (Team 8, B.E. CSE Cyber Security) — "
-    "Live OSINT Feeds • OTRF APT29 Telemetry • MITRE ATT&CK • NetworkX Graph • IsolationForest • STIX 2.1"
+st.markdown(
+    """
+    <style>
+    .soc-banner {
+        background: linear-gradient(135deg, #0F172A 0%, #111827 60%, #064E3B 100%);
+        border: 1px solid #1E293B;
+        border-radius: 12px;
+        padding: 18px 24px;
+        margin-bottom: 16px;
+    }
+    .soc-banner h1 { margin: 0; font-size: 1.85rem; color: #F8FAFC; }
+    .soc-banner p { margin: 4px 0 0 0; color: #94A3B8; font-size: 0.92rem; }
+    .sev-badge {
+        display: inline-block; padding: 3px 10px; border-radius: 999px;
+        font-weight: 700; font-size: 0.8rem; letter-spacing: 0.04em;
+    }
+    .sev-CRITICAL { background: #991B1B; color: #FEE2E2; border: 1px solid #EF4444; }
+    .sev-HIGH { background: #9A3412; color: #FFEDD5; border: 1px solid #F97316; }
+    .sev-MEDIUM { background: #854D0E; color: #FEF9C3; border: 1px solid #EAB308; }
+    .sev-LOW { background: #065F46; color: #D1FAE5; border: 1px solid #10B981; }
+    .kc-pill {
+        display: inline-block; padding: 6px 12px; margin: 3px 4px; border-radius: 8px;
+        font-size: 0.82rem; font-weight: 600;
+    }
+    .kc-hit { background: #064E3B; color: #6EE7B7; border: 1px solid #10B981; }
+    .kc-miss { background: #1E293B; color: #64748B; border: 1px solid #334155; }
+    </style>
+    """,
+    unsafe_allow_html=True,
 )
 
-# Sidebar KPIs
+conn = get_connection()
+
+st.markdown(
+    """
+    <div class="soc-banner">
+      <h1>🛡️ APT-Sentinel — Cyber Threat Intelligence &amp; Behavioural Analysis</h1>
+      <p>100% Real Data • Live OSINT Feeds • OTRF APT29 Telemetry • MITRE ATT&amp;CK • NetworkX Kill-Chain Graph • IsolationForest AI • STIX 2.1</p>
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
+
 counts = get_db_counts(conn)
 with st.sidebar:
-    st.header("Live SQLite Threat Store")
+    st.header("⚡ Live Threat Store")
     st.metric("Live IOCs (IP/Domain/URL/CIDR)", f"{counts['iocs']:,}")
     st.metric("MITRE ATT&CK Techniques", f"{counts['techniques']:,}")
     st.metric("MITRE APT Groups", f"{counts['groups']:,}")
     st.metric("CISA KEV CVEs", f"{counts['kevs']:,}")
     st.metric("Synced Feeds (HTTP 200)", f"{counts['feeds_synced']} / {len(FREE_FEEDS)}")
+    st.metric("Logged Analysis Runs", f"{counts['analysis_runs']:,}")
     st.divider()
-    st.info(
-        "100% real-data mode: zero hardcoded/fake alerts. "
-        "Click **Sync All Live Feeds** in Tab 1 to pull fresh OSINT intelligence."
+    st.caption(
+        "Team 8 — B.E. CSE (Cyber Security) • Sri Shakthi Institute of Engineering & Technology"
     )
 
 
 def _plot_attack_graph(graph: nx.DiGraph) -> go.Figure:
-    """Render NetworkX multi-stage attack graph cleanly with Plotly."""
-    pos = nx.spring_layout(graph, seed=42, k=0.9)
+    pos = nx.spring_layout(graph, seed=42, k=0.95)
     edge_x, edge_y = [], []
     for u, v in graph.edges():
         x0, y0 = pos[u]
@@ -61,46 +98,99 @@ def _plot_attack_graph(graph: nx.DiGraph) -> go.Figure:
 
     edge_trace = go.Scatter(
         x=edge_x, y=edge_y,
-        line=dict(width=1.2, color="#94A3B8"),
+        line=dict(width=1.3, color="#475569"),
         hoverinfo="none",
         mode="lines",
     )
 
-    color_map = {"host": "#0EA5E9", "user": "#10B981", "ttp": "#F59E0B", "ioc": "#EF4444"}
+    color_map = {"host": "#38BDF8", "user": "#10B981", "ttp": "#F59E0B", "ioc": "#EF4444"}
     node_x, node_y, node_text, node_color = [], [], [], []
     for node, attrs in graph.nodes(data=True):
         x, y = pos[node]
         node_x.append(x)
         node_y.append(y)
         node_text.append(node)
-        node_color.append(color_map.get(attrs.get("kind", "host"), "#64748B"))
+        node_color.append(color_map.get(attrs.get("kind", "host"), "#94A3B8"))
 
     node_trace = go.Scatter(
         x=node_x, y=node_y,
         mode="markers+text",
         text=node_text,
         textposition="top center",
+        textfont=dict(color="#E2E8F0", size=11),
         hoverinfo="text",
-        marker=dict(size=16, color=node_color, line=dict(width=1.5, color="#0F172A")),
+        marker=dict(size=16, color=node_color, line=dict(width=1.5, color="#0B1120")),
     )
 
     fig = go.Figure(data=[edge_trace, node_trace])
     fig.update_layout(
+        template="plotly_dark",
+        paper_bgcolor="#0B1120",
+        plot_bgcolor="#111827",
         showlegend=False,
         margin=dict(l=10, r=10, t=20, b=10),
-        height=460,
+        height=440,
         xaxis=dict(showgrid=False, zeroline=False, showticklabels=False),
         yaxis=dict(showgrid=False, zeroline=False, showticklabels=False),
     )
     return fig
 
 
+def _render_kill_chain_strip(tactics_observed: list[str]) -> None:
+    stages = [
+        ("Execution", {"Execution"}),
+        ("Persistence / Evasion", {"Persistence", "Defense Evasion"}),
+        ("Credential Access", {"Credential Access"}),
+        ("Discovery", {"Discovery"}),
+        ("Lateral Movement", {"Lateral Movement"}),
+        ("C2 & Exfiltration", {"Command and Control", "Exfiltration"}),
+    ]
+    obs_set = set(tactics_observed)
+    pills = []
+    for label, match_set in stages:
+        cls = "kc-hit" if (obs_set & match_set) else "kc-miss"
+        prefix = "✓ " if (obs_set & match_set) else "• "
+        pills.append(f'<span class="kc-pill {cls}">{prefix}{label}</span>')
+    st.markdown("".join(pills), unsafe_allow_html=True)
+
+
+def _record_run_once(analysis: dict, source_label: str) -> None:
+    sig = f"{source_label}:{len(analysis['events'])}:{analysis['apt_score']}"
+    if st.session_state.get("last_logged_sig") == sig:
+        return
+    top_group = ""
+    if not analysis["group_matches"].empty:
+        r0 = analysis["group_matches"].iloc[0]
+        top_group = f"{r0['group_name']} ({r0['similarity_score']}%)"
+    log_analysis_run(
+        conn=conn,
+        run_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        source_name=source_label,
+        events_analyzed=len(analysis["events"]),
+        apt_score=analysis["apt_score"],
+        severity=analysis["severity"],
+        ioc_hits_count=len(analysis["ioc_hits"]),
+        ttp_count=len(analysis["techniques_observed"]),
+        top_group=top_group,
+        tactics_csv=", ".join(analysis["tactics_observed"]),
+    )
+    st.session_state["last_logged_sig"] = sig
+
+
 def _render_analysis_results(analysis: dict, source_label: str) -> None:
-    c1, c2, c3, c4 = st.columns(4)
+    _record_run_once(analysis, source_label)
+    sev = analysis.get("severity", "LOW")
+
+    c1, c2, c3, c4, c5 = st.columns(5)
     c1.metric("APT Behaviour Score", f"{analysis['apt_score']} / 100")
-    c2.metric("Matched Live IOCs", len(analysis["ioc_hits"]))
-    c3.metric("ATT&CK TTPs Detected", len(analysis["techniques_observed"]))
-    c4.metric("Kill-Chain Tactics", len(analysis["tactics_observed"]))
+    c2.markdown(f"**Threat Severity**<br><span class='sev-badge sev-{sev}'>{sev}</span>", unsafe_allow_html=True)
+    c3.metric("Matched Live IOCs", len(analysis["ioc_hits"]))
+    c4.metric("ATT&CK TTPs", len(analysis["techniques_observed"]))
+    c5.metric("Events Analyzed", f"{len(analysis['events']):,}")
+
+    st.markdown("**Kill-Chain Progression Coverage**")
+    _render_kill_chain_strip(analysis["tactics_observed"])
+    st.write("")
 
     col_left, col_right = st.columns([1.3, 1.0])
     with col_left:
@@ -115,11 +205,35 @@ def _render_analysis_results(analysis: dict, source_label: str) -> None:
         if not analysis["ttp_hits"].empty:
             tactic_counts = analysis["ttp_hits"]["tactic"].value_counts().reset_index()
             tactic_counts.columns = ["Tactic", "Hits"]
-            fig = px.bar(tactic_counts, x="Tactic", y="Hits", color="Tactic")
-            fig.update_layout(showlegend=False, height=420, margin=dict(l=10, r=10, t=10, b=10))
+            fig = px.bar(tactic_counts, x="Tactic", y="Hits", color="Tactic", template="plotly_dark")
+            fig.update_layout(
+                showlegend=False,
+                paper_bgcolor="#0B1120",
+                plot_bgcolor="#111827",
+                height=420,
+                margin=dict(l=10, r=10, t=10, b=10),
+            )
             st.plotly_chart(fig, use_container_width=True)
         else:
             st.info("No MITRE ATT&CK behavioural rules triggered.")
+
+    if not analysis["ttp_hits"].empty:
+        st.subheader("Attack Timeline (TTP Detections Over Time)")
+        tl = analysis["ttp_hits"].copy()
+        tl["ts_parsed"] = pd.to_datetime(tl["timestamp"], errors="coerce")
+        tl = tl.dropna(subset=["ts_parsed"])
+        if not tl.empty:
+            fig_tl = px.scatter(
+                tl,
+                x="ts_parsed",
+                y="tactic",
+                color="tech_id",
+                hover_data=["host", "user", "technique"],
+                template="plotly_dark",
+                height=260,
+            )
+            fig_tl.update_layout(paper_bgcolor="#0B1120", plot_bgcolor="#111827", margin=dict(l=10, r=10, t=10, b=10))
+            st.plotly_chart(fig_tl, use_container_width=True)
 
     st.subheader("APT Group Attribution Ranking (MITRE ATT&CK STIX Overlap)")
     if not analysis["group_matches"].empty:
@@ -137,21 +251,34 @@ def _render_analysis_results(analysis: dict, source_label: str) -> None:
     with t3:
         st.dataframe(analysis["anomalies"], use_container_width=True)
 
-    stix_json = export_stix21_bundle(analysis, source_name=source_label)
-    st.download_button(
-        "⬇️ Export STIX 2.1 JSON Report",
-        data=stix_json,
-        file_name=f"stix21_report_{source_label.replace(' ', '_')}.json",
-        mime="application/json",
-    )
+    exp1, exp2 = st.columns(2)
+    with exp1:
+        stix_json = export_stix21_bundle(analysis, source_name=source_label)
+        st.download_button(
+            "⬇️ Export STIX 2.1 JSON Bundle",
+            data=stix_json,
+            file_name=f"stix21_report_{source_label.replace(' ', '_')}.json",
+            mime="application/json",
+            use_container_width=True,
+        )
+    with exp2:
+        html_rep = export_executive_report_html(analysis, source_name=source_label)
+        st.download_button(
+            "📄 Download Executive Incident Report (HTML/Print-to-PDF)",
+            data=html_rep,
+            file_name=f"incident_report_{source_label.replace(' ', '_')}.html",
+            mime="text/html",
+            use_container_width=True,
+        )
 
 
-tab1, tab2, tab3, tab4, tab5 = st.tabs([
+tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([
     "1️⃣ Live OSINT Feeds",
     "2️⃣ APT29 / Log Analyzer",
-    "3️⃣ Live PC Scan (Read-Only)",
+    "3️⃣ Live PC Scan",
     "4️⃣ Optional API Lookup",
     "5️⃣ MITRE & KEV Explorer",
+    "6️⃣ SOC History",
 ])
 
 with tab1:
@@ -262,3 +389,11 @@ with tab5:
             kevs_df = kevs_df[kevs_df.apply(lambda r: q.lower() in str(r.values).lower(), axis=1)]
         st.subheader("CISA Known Exploited Vulnerabilities (KEV)")
         st.dataframe(kevs_df, use_container_width=True)
+
+with tab6:
+    st.subheader("SOC Incident & Analysis History")
+    hist = get_analysis_history(conn)
+    if hist:
+        st.dataframe(pd.DataFrame(hist), use_container_width=True)
+    else:
+        st.info("No analysis runs recorded yet. Run an OTRF APT29 analysis, upload logs, or run a Live PC Scan.")

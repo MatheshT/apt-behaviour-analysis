@@ -70,6 +70,19 @@ def init_schema(conn: sqlite3.Connection) -> None:
             synced_at TEXT NOT NULL,
             error TEXT DEFAULT ''
         );
+
+        CREATE TABLE IF NOT EXISTS analysis_runs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            run_at TEXT NOT NULL,
+            source_name TEXT NOT NULL,
+            events_analyzed INTEGER NOT NULL,
+            apt_score REAL NOT NULL,
+            severity TEXT NOT NULL,
+            ioc_hits_count INTEGER NOT NULL,
+            ttp_count INTEGER NOT NULL,
+            top_group TEXT DEFAULT '',
+            tactics_csv TEXT DEFAULT ''
+        );
         """
     )
     conn.commit()
@@ -221,4 +234,34 @@ def get_db_counts(conn: sqlite3.Connection) -> dict[str, int]:
         "techniques": conn.execute("SELECT COUNT(*) FROM mitre_techniques").fetchone()[0],
         "groups": conn.execute("SELECT COUNT(*) FROM mitre_groups").fetchone()[0],
         "feeds_synced": conn.execute("SELECT COUNT(*) FROM feed_sync_log WHERE http_status = 200").fetchone()[0],
+        "analysis_runs": conn.execute("SELECT COUNT(*) FROM analysis_runs").fetchone()[0],
     }
+
+
+def log_analysis_run(
+    conn: sqlite3.Connection,
+    run_at: str,
+    source_name: str,
+    events_analyzed: int,
+    apt_score: float,
+    severity: str,
+    ioc_hits_count: int,
+    ttp_count: int,
+    top_group: str = "",
+    tactics_csv: str = "",
+) -> None:
+    """Persist each real telemetry analysis run for SOC incident history."""
+    conn.execute(
+        """
+        INSERT INTO analysis_runs
+        (run_at, source_name, events_analyzed, apt_score, severity, ioc_hits_count, ttp_count, top_group, tactics_csv)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (run_at, source_name, events_analyzed, apt_score, severity, ioc_hits_count, ttp_count, top_group, tactics_csv),
+    )
+    conn.commit()
+
+
+def get_analysis_history(conn: sqlite3.Connection, limit: int = 50) -> list[dict[str, Any]]:
+    """Return recent analysis runs ordered newest-first."""
+    return [dict(r) for r in conn.execute("SELECT * FROM analysis_runs ORDER BY id DESC LIMIT ?", (limit,))]

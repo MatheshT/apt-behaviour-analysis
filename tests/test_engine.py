@@ -7,8 +7,8 @@ import sqlite3
 
 import pandas as pd
 
-from src.db import init_schema, load_ioc_lookup, upsert_iocs, upsert_mitre_data
-from src.engine import analyze_telemetry, export_stix21_bundle
+from src.db import get_analysis_history, init_schema, load_ioc_lookup, log_analysis_run, upsert_iocs, upsert_mitre_data
+from src.engine import analyze_telemetry, export_executive_report_html, export_stix21_bundle, score_to_severity
 from src.telemetry import parse_uploaded_bytes
 
 
@@ -123,3 +123,32 @@ def test_parse_jsonl_and_zeek_logs():
     zdf = parse_uploaded_bytes("conn.log", zeek)
     assert len(zdf) == 1
     assert zdf.iloc[0]["dst_ip"] == "198.51.100.42"
+
+
+def test_severity_history_and_html_report():
+    assert score_to_severity(80) == "CRITICAL"
+    assert score_to_severity(55) == "HIGH"
+    assert score_to_severity(30) == "MEDIUM"
+    assert score_to_severity(10) == "LOW"
+
+    conn = _make_memory_db()
+    log_analysis_run(conn, "2026-12-26T00:00:00Z", "APT29-Test", 100, 78.5, "CRITICAL", 2, 4, "APT29", "Execution")
+    hist = get_analysis_history(conn)
+    assert len(hist) == 1
+    assert hist[0]["severity"] == "CRITICAL"
+
+    html = export_executive_report_html(
+        {
+            "apt_score": 78.5,
+            "severity": "CRITICAL",
+            "tactics_observed": ["Execution", "Credential Access"],
+            "techniques_observed": ["T1059.001", "T1003.001"],
+            "group_matches": pd.DataFrame([{"group_id": "G0016", "group_name": "APT29", "similarity_score": 85.0}]),
+            "ioc_hits": pd.DataFrame(),
+            "ttp_hits": pd.DataFrame(),
+        },
+        source_name="APT29-Test",
+    )
+    assert "APT Incident Report" in html
+    assert "CRITICAL" in html
+    assert "APT29" in html

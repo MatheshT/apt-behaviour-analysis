@@ -7,6 +7,7 @@ import json
 import re
 import uuid
 from datetime import datetime, timezone
+from html import escape as html_escape
 from typing import Any
 
 import networkx as nx
@@ -92,7 +93,46 @@ TTP_RULES: list[dict[str, Any]] = [
         "stage": 6,
         "pattern": re.compile(r"(compress-archive|7z\.exe\s+a|makecab|upload|exfil)", re.I),
     },
+    {
+        "tech_id": "T1055",
+        "name": "Process Injection",
+        "tactic": "Defense Evasion",
+        "stage": 3,
+        "pattern": re.compile(r"(virtualalloc|createremotethread|writeprocessmemory|reflective|inject)", re.I),
+    },
+    {
+        "tech_id": "T1562.001",
+        "name": "Disable or Modify Tools",
+        "tactic": "Defense Evasion",
+        "stage": 3,
+        "pattern": re.compile(r"(set-mppreference.*disablerealtimemonitoring|sc\s+stop\s+windefend|amsiutils)", re.I),
+    },
+    {
+        "tech_id": "T1070.001",
+        "name": "Clear Windows Event Logs",
+        "tactic": "Defense Evasion",
+        "stage": 4,
+        "pattern": re.compile(r"(wevtutil\s+cl|clear-eventlog)", re.I),
+    },
+    {
+        "tech_id": "T1018",
+        "name": "Remote System Discovery",
+        "tactic": "Discovery",
+        "stage": 4,
+        "pattern": re.compile(r"(net\s+view|arp\s+-a|nltest\s+/dclist|ping\s+-n\s+1)", re.I),
+    },
 ]
+
+
+def score_to_severity(score: float) -> str:
+    """Map numeric 0-100 APT score to SOC severity tier."""
+    if score >= 75:
+        return "CRITICAL"
+    if score >= 50:
+        return "HIGH"
+    if score >= 25:
+        return "MEDIUM"
+    return "LOW"
 
 
 def _match_ip_ioc(ip_str: str, ioc_lookup: dict[str, Any]) -> list[str]:
@@ -127,6 +167,7 @@ def analyze_telemetry(
             "group_matches": pd.DataFrame(),
             "graph": nx.DiGraph(),
             "apt_score": 0.0,
+            "severity": "LOW",
             "tactics_observed": [],
             "techniques_observed": [],
         }
@@ -244,6 +285,7 @@ def analyze_telemetry(
     chain_bonus = min(20.0, stage_count * 5.0)
     ml_bonus = 10.0 if (not anomalies_df.empty and (anomalies_df["is_anomaly"] == True).any()) else 0.0
     apt_score = round(min(100.0, ioc_bonus + ttp_bonus + chain_bonus + ml_bonus), 1)
+    severity = score_to_severity(apt_score)
 
     return {
         "events": work,
@@ -253,6 +295,7 @@ def analyze_telemetry(
         "group_matches": group_df,
         "graph": graph,
         "apt_score": apt_score,
+        "severity": severity,
         "tactics_observed": observed_tactics,
         "techniques_observed": sorted(observed_techs),
     }
@@ -358,3 +401,73 @@ def export_stix21_bundle(analysis: dict[str, Any], source_name: str = "APT-Telem
         "objects": objects,
     }
     return json.dumps(bundle, indent=2)
+
+
+def export_executive_report_html(analysis: dict[str, Any], source_name: str = "APT-Telemetry") -> str:
+    """Generate a self-contained, printable HTML Executive Incident Report."""
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    score = analysis.get("apt_score", 0.0)
+    severity = analysis.get("severity", "LOW")
+    tactics = ", ".join(analysis.get("tactics_observed", [])) or "None"
+    techs = ", ".join(analysis.get("techniques_observed", [])) or "None"
+
+    groups_df = analysis.get("group_matches")
+    top_group = "Unattributed"
+    if isinstance(groups_df, pd.DataFrame) and not groups_df.empty:
+        r0 = groups_df.iloc[0]
+        top_group = f"{r0['group_name']} ({r0['group_id']}) — {r0['similarity_score']}% match"
+
+    ioc_df = analysis.get("ioc_hits")
+    ioc_rows_html = ""
+    if isinstance(ioc_df, pd.DataFrame) and not ioc_df.empty:
+        for _, r in ioc_df.head(25).iterrows():
+            ioc_rows_html += (
+                f"<tr><td>{html_escape(str(r['timestamp']))}</td>"
+                f"<td>{html_escape(str(r['host']))}</td>"
+                f"<td><code>{html_escape(str(r['indicator']))}</code></td>"
+                f"<td>{html_escape(str(r['matched_sources']))}</td></tr>"
+            )
+    else:
+        ioc_rows_html = "<tr><td colspan='4'>No live IOC matches detected.</td></tr>"
+
+    ttp_df = analysis.get("ttp_hits")
+    ttp_rows_html = ""
+    if isinstance(ttp_df, pd.DataFrame) and not ttp_df.empty:
+        for _, r in ttp_df.head(30).iterrows():
+            ttp_rows_html += (
+                f"<tr><td>{html_escape(str(r['host']))}</td>"
+                f"<td><b>{html_escape(str(r['tech_id']))}</b></td>"
+                f"<td>{html_escape(str(r['tactic']))}</td>"
+                f"<td>{html_escape(str(r['technique']))}</td>"
+                f"<td><code>{html_escape(str(r['evidence'])[:90])}</code></td></tr>"
+            )
+    else:
+        ttp_rows_html = "<tr><td colspan='5'>No MITRE ATT&amp;CK TTP rules triggered.</td></tr>"
+
+    return f"""<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>APT Incident Report — {html_escape(source_name)}</title>
+<style>
+body{{font-family:Segoe UI,Arial,sans-serif;margin:32px;color:#0f172a;background:#fff;}}
+h1{{color:#0f172a;border-bottom:3px solid #10b981;padding-bottom:8px;}}
+.kpi{{display:flex;gap:16px;margin:18px 0;}}
+.card{{border:1px solid #cbd5e1;border-radius:8px;padding:12px 18px;flex:1;background:#f8fafc;}}
+.badge{{display:inline-block;padding:4px 10px;border-radius:6px;font-weight:700;color:#fff;background:#ef4444;}}
+table{{width:100%;border-collapse:collapse;margin:14px 0;font-size:13px;}}
+th,td{{border:1px solid #cbd5e1;padding:7px 9px;text-align:left;}}
+th{{background:#0f172a;color:#fff;}}
+</style></head><body>
+<h1>Cyber Threat Intelligence — APT Incident Report</h1>
+<p><b>Source:</b> {html_escape(source_name)} &nbsp;|&nbsp; <b>Generated:</b> {now}</p>
+<div class="kpi">
+  <div class="card"><b>APT Behaviour Score</b><br><span style="font-size:24px;">{score} / 100</span></div>
+  <div class="card"><b>Severity</b><br><span class="badge">{html_escape(severity)}</span></div>
+  <div class="card"><b>Top APT Attribution</b><br>{html_escape(top_group)}</div>
+</div>
+<p><b>Observed Tactics:</b> {html_escape(tactics)}<br>
+<b>Observed Techniques:</b> {html_escape(techs)}</p>
+<h2>Matched Live Threat-Intel IOCs</h2>
+<table><tr><th>Timestamp</th><th>Host</th><th>Indicator</th><th>Feed Sources</th></tr>{ioc_rows_html}</table>
+<h2>Detected MITRE ATT&amp;CK Techniques</h2>
+<table><tr><th>Host</th><th>ID</th><th>Tactic</th><th>Technique</th><th>Evidence</th></tr>{ttp_rows_html}</table>
+</body></html>"""
