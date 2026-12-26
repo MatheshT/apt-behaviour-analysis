@@ -8,7 +8,14 @@ import sqlite3
 import pandas as pd
 
 from src.db import get_analysis_history, init_schema, load_ioc_lookup, log_analysis_run, upsert_iocs, upsert_mitre_data
-from src.engine import analyze_telemetry, export_executive_report_html, export_stix21_bundle, score_to_severity
+from src.engine import (
+    analyze_telemetry,
+    export_attack_navigator_layer,
+    export_executive_report_html,
+    export_stix21_bundle,
+    score_to_severity,
+    search_local_cti,
+)
 from src.telemetry import parse_uploaded_bytes
 
 
@@ -152,3 +159,20 @@ def test_severity_history_and_html_report():
     assert "APT Incident Report" in html
     assert "CRITICAL" in html
     assert "APT29" in html
+
+    nav = json.loads(
+        export_attack_navigator_layer(
+            {
+                "apt_score": 78.5,
+                "severity": "CRITICAL",
+                "ttp_hits": pd.DataFrame([{"tech_id": "T1059.001"}, {"tech_id": "T1003.001"}]),
+            },
+            source_name="APT29-Test",
+        )
+    )
+    assert nav["domain"] == "enterprise-attack"
+    assert len(nav["techniques"]) == 2
+
+    hunt = search_local_cti("198.51.100.42", {"ips": {"198.51.100.42": ["Feodo Tracker"]}, "domains": {}, "urls": {}, "cidrs": []})
+    assert hunt["matched"] is True
+    assert hunt["hits"][0]["source"] == "Feodo Tracker"

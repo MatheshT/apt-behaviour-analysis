@@ -19,7 +19,13 @@ from src.db import (
     load_mitre_groups,
     log_analysis_run,
 )
-from src.engine import analyze_telemetry, export_executive_report_html, export_stix21_bundle
+from src.engine import (
+    analyze_telemetry,
+    export_attack_navigator_layer,
+    export_executive_report_html,
+    export_stix21_bundle,
+    search_local_cti,
+)
 from src.feeds import FREE_FEEDS, lookup_optional_apis, sync_all_feeds, sync_single_feed
 from src.telemetry import load_otrf_apt29_day1, parse_uploaded_bytes, scan_live_pc_readonly
 
@@ -243,28 +249,48 @@ def _render_analysis_results(analysis: dict, source_label: str) -> None:
     else:
         st.info("No matching MITRE APT group profiles for the observed techniques.")
 
-    t1, t2, t3 = st.tabs(["Matched TTP Events", "Matched Live IOCs", "IsolationForest Host Anomalies"])
+    t1, t2, t3, t4 = st.tabs([
+        "Correlated Incident Clusters",
+        "Matched TTP Events",
+        "Matched Live IOCs",
+        "IsolationForest Host Anomalies",
+    ])
     with t1:
-        st.dataframe(analysis["ttp_hits"], use_container_width=True)
+        clusters_df = analysis.get("clusters", pd.DataFrame())
+        if not clusters_df.empty:
+            st.dataframe(clusters_df, use_container_width=True)
+        else:
+            st.info("No correlated incident clusters formed.")
     with t2:
-        st.dataframe(analysis["ioc_hits"], use_container_width=True)
+        st.dataframe(analysis["ttp_hits"], use_container_width=True)
     with t3:
+        st.dataframe(analysis["ioc_hits"], use_container_width=True)
+    with t4:
         st.dataframe(analysis["anomalies"], use_container_width=True)
 
-    exp1, exp2 = st.columns(2)
+    exp1, exp2, exp3 = st.columns(3)
     with exp1:
         stix_json = export_stix21_bundle(analysis, source_name=source_label)
         st.download_button(
-            "⬇️ Export STIX 2.1 JSON Bundle",
+            "⬇️ Export STIX 2.1 JSON",
             data=stix_json,
             file_name=f"stix21_report_{source_label.replace(' ', '_')}.json",
             mime="application/json",
             use_container_width=True,
         )
     with exp2:
+        nav_json = export_attack_navigator_layer(analysis, source_name=source_label)
+        st.download_button(
+            "🗺️ Export ATT&CK Navigator Layer",
+            data=nav_json,
+            file_name=f"attack_navigator_{source_label.replace(' ', '_')}.json",
+            mime="application/json",
+            use_container_width=True,
+        )
+    with exp3:
         html_rep = export_executive_report_html(analysis, source_name=source_label)
         st.download_button(
-            "📄 Download Executive Incident Report (HTML/Print-to-PDF)",
+            "📄 Executive Report (HTML/PDF)",
             data=html_rep,
             file_name=f"incident_report_{source_label.replace(' ', '_')}.html",
             mime="text/html",
@@ -368,6 +394,18 @@ with tab4:
             st.json(res)
 
 with tab5:
+    st.subheader("Instant Threat Hunt (Local Live IOC / CIDR / CVE Lookup)")
+    hunt_q = st.text_input("Hunt an IP, domain, URL, or CVE ID against your 24,000+ live IOCs & CISA KEVs", placeholder="e.g. 198.51.100.42 or CVE-2024-21413")
+    if hunt_q.strip():
+        kevs_all = pd.read_sql_query("SELECT * FROM kevs", conn)
+        hunt_res = search_local_cti(hunt_q.strip(), load_ioc_lookup(conn), kevs_all)
+        if hunt_res["matched"]:
+            st.error(f"🚨 Threat Intel Match Found ({len(hunt_res['hits'])} hit(s))!")
+            st.dataframe(pd.DataFrame(hunt_res["hits"]), use_container_width=True)
+        else:
+            st.success("No match in current local live threat-intel feeds.")
+
+    st.divider()
     st.subheader("Stored MITRE ATT&CK Groups & CISA KEV Explorer")
     q = st.text_input("Filter by name, CVE, or technique ID", placeholder="e.g. APT29, Lazarus, T1059, Microsoft")
     groups = load_mitre_groups(conn)
